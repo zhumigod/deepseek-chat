@@ -69,7 +69,7 @@ async def chat(cid: int, body: ChatIn, user: User = Depends(get_current_user), d
         if not user_text:
             raise HTTPException(status_code=400, detail="消息内容不能为空")
         db.add(Message(conversation_id=conv.id, role="user", content=user_text))
-        db.flush()
+        db.commit()  # 提问先落库：即使回答失败或被停止，刷新后提问仍在
         msgs = (
             db.query(Message)
             .filter(Message.conversation_id == conv.id)
@@ -106,6 +106,27 @@ async def chat(cid: int, body: ChatIn, user: User = Depends(get_current_user), d
             yield sse({"type": "error", "message": "未配置 DeepSeek API Key：请点击左下角「更换 API Key」填写，或在服务端 .env 配置 DEEPSEEK_API_KEY"})
             return
         content_parts, reasoning_parts = [], []
+
+        def persist() -> tuple:
+            """保存回答（可为不完整内容）；返回 (消息, 自动命名的新标题或 None)。"""
+            msg = Message(
+                conversation_id=conv.id,
+                role="assistant",
+                content="".join(content_parts),
+                reasoning="".join(reasoning_parts) or None,
+                sources=sources or None,
+                model=body.model,
+            )
+            db.add(msg)
+            conv.updated_at = datetime.utcnow()
+            new_title = None
+            if conv.title == "新会话" and user_text:
+                conv.title = user_text[:20]
+                new_title = conv.title
+            db.commit()
+            return msg, new_title
+
+        completed = failed = False
         try:
             async for delta in stream_chat(llm_messages, model_id, api_key):
                 if body.thinking and delta["reasoning"]:
@@ -114,23 +135,22 @@ async def chat(cid: int, body: ChatIn, user: User = Depends(get_current_user), d
                 if delta["content"]:
                     content_parts.append(delta["content"])
                     yield sse({"type": "content", "delta": delta["content"]})
+            completed = True
         except Exception as e:
+            failed = True
             yield sse({"type": "error", "message": str(e)})
             return
-        assistant = Message(
-            conversation_id=conv.id,
-            role="assistant",
-            content="".join(content_parts),
-            reasoning="".join(reasoning_parts) or None,
-            sources=sources or None,
-            model=body.model,
-        )
-        db.add(assistant)
-        conv.updated_at = datetime.utcnow()
-        if conv.title == "新会话" and user_text:
-            conv.title = user_text[:20]
-            yield sse({"type": "title", "id": conv.id, "title": conv.title})
-        db.commit()
+        finally:
+            # 用户点「停止生成」或断开连接：保留已生成的部分内容
+            if not completed and not failed and (content_parts or reasoning_parts):
+                try:
+                    persist()
+                except Exception:
+                    db.rollback()
+
+        assistant, new_title = persist()
+        if new_title:
+            yield sse({"type": "title", "id": conv.id, "title": new_title})
         yield sse({"type": "done", "message_id": assistant.id})
 
     return StreamingResponse(
