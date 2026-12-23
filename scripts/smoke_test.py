@@ -1,12 +1,14 @@
 """离线全链路冒烟测试：sqlite + 本地 stub LLM（不依赖外网/MySQL/真实 Key）。
 
 运行：cd backend && python ../scripts/smoke_test.py
-覆盖：健康检查/注册/登录/鉴权/会话CRUD/SSE流式/深度思考/联网搜索/自动命名/重新生成/余额/Key/级联删除。
+覆盖：健康检查/注册/登录/鉴权/会话CRUD/SSE流式/深度思考/联网搜索/自动命名/重新生成/
+出错与中途停止时的消息落库/余额/Key/级联删除。
 """
 import json
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import AsyncMock, patch
 
@@ -25,6 +27,7 @@ os.environ["DEEPSEEK_API_KEY"] = "sk-test"
 os.environ["JWT_SECRET"] = "smoke-secret"
 
 STUB_PORT = 8765
+SLOW = {"on": False}  # 慢速出字，用于模拟中途停止
 
 
 class StubHandler(BaseHTTPRequestHandler):
@@ -49,10 +52,18 @@ class StubHandler(BaseHTTPRequestHandler):
             {"choices": [{"delta": {"content": "```python\nprint('hello')\n```"}}]},
         ]
         for c in chunks:
-            self.wfile.write(("data: " + json.dumps(c, ensure_ascii=False) + "\n\n").encode())
+            if SLOW["on"]:
+                time.sleep(0.3)
+            try:
+                self.wfile.write(("data: " + json.dumps(c, ensure_ascii=False) + "\n\n").encode())
+                self.wfile.flush()
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                return  # 客户端中途停止，后端已断开与上游的连接
+        try:
+            self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
 
     def do_GET(self):
         if self.path == "/user/balance":
@@ -149,6 +160,47 @@ def main():
         msgs = client.get(f"/api/conversations/{cid}/messages", headers=auth).json()
         assert len(msgs) == 2 and msgs[1]["model"] == "v4-pro" and msgs[1]["reasoning"] is None
         ok("regenerate + model switch")
+
+        # 上游报错：error 帧终止流，但提问已落库
+        def boom(*_a, **_k):
+            async def gen():
+                raise RuntimeError("upstream down")
+                yield  # pragma: no cover
+            return gen()
+
+        with patch("app.routers.chat.stream_chat", new=boom):
+            with client.stream(
+                "POST", f"/api/conversations/{cid}/chat",
+                json={"content": "会失败的问题", "model": "flash"},
+                headers=auth,
+            ) as resp:
+                body = "".join(resp.iter_lines())
+        assert '"type": "error"' in body and "upstream down" in body, body
+        msgs = client.get(f"/api/conversations/{cid}/messages", headers=auth).json()
+        assert len(msgs) == 3 and msgs[-1]["role"] == "user" and msgs[-1]["content"] == "会失败的问题", msgs
+        ok("upstream error keeps user message")
+
+        # 中途停止（客户端断开）：已生成的部分内容仍落库
+        SLOW["on"] = True
+        got_reasoning = False
+        with client.stream(
+            "POST", f"/api/conversations/{cid}/chat",
+            json={"content": "中途停止的问题", "model": "flash", "thinking": True},
+            headers=auth,
+        ) as resp:
+            for line in resp.iter_lines():
+                if line and line.startswith("data:") and '"reasoning"' in line:
+                    got_reasoning = True
+                    break  # 收到首个思考增量即断开
+        SLOW["on"] = False
+        assert got_reasoning
+        for _ in range(50):  # 服务端在连接关闭后保存
+            msgs = client.get(f"/api/conversations/{cid}/messages", headers=auth).json()
+            if len(msgs) >= 5:
+                break
+            time.sleep(0.1)
+        assert len(msgs) == 5 and msgs[-1]["role"] == "assistant" and msgs[-1]["reasoning"], msgs
+        ok("stop mid-stream persists partial answer")
 
         r = client.patch(f"/api/conversations/{cid}", json={"title": " renamed "}, headers=auth)
         assert r.json()["title"] == "renamed"
