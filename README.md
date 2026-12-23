@@ -60,7 +60,7 @@ cd frontend && npm run build                    # 前端编译验证
 |---|---|
 | React / FastAPI / MySQL 初始化配置 | frontend(Vite+React)、backend(FastAPI)、compose db(mysql:8) |
 | 规格设计文件、计划文档 | docs/spec.md、docs/plan.md |
-| gitflow：main/dev/feature，main 禁改禁推 | docs/gitflow.md + 实际 git 历史 + origin pre-receive 保护 |
-| dev 推远程、PR 合 main | dev 已 push origin；PR 步骤见 gitflow.md（需远程平台账号） |
+| gitflow：main/dev/feature，main 禁改禁推 | docs/gitflow.md + 实际 git 历史 + GitHub main 分支保护 |
+| dev 推远程、PR 合 main | dev 已 push origin；PR 见 gitflow.md 与 GitHub PR 记录 |
 | Docker 容器化、前后端 Dockerfile、compose 三容器 | backend/Dockerfile、frontend/Dockerfile、docker-compose.yml |
 | 登录注册 / SSE / 会话管理 / 思考 / 搜索 / Markdown / 模型切换 | 见功能列表与冒烟测试 |

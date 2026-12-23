@@ -54,9 +54,9 @@ gh api repos/{owner}/{repo}/branches/main/protection -X PUT \
   -f required_status_checks=null -F allow_force_pushes=false -F allow_deletions=false
 ```
 
-本地演示远程（本仓库已配置）：`origin` 指向本地 bare 仓库，其 `hooks/pre-receive`
-拒绝一切对 `refs/heads/main` 的推送与删除，等价于远程 main 保护；dev 可正常推送。
-真实考试交付时把 origin 换为 GitHub/Gitee 远程并按上文开启保护、走 PR。
+本仓库远程：`origin` = `https://github.com/zhumigod/deepseek-chat`，
+已在 GitHub 设置 `main` 分支保护（Require a pull request before merging、
+Enforce admins、禁止 force push、禁止删除分支），dev 可正常推送，main 仅经 PR 合并。
 
 ## 本仓库实际执行记录
 
