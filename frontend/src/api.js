@@ -19,6 +19,25 @@ export class ApiError extends Error {
   }
 }
 
+const FIELD_LABELS = { username: '用户名', password: '密码', api_key: 'API Key', title: '会话标题' }
+
+/** FastAPI 422 的 detail 是数组，转成可读中文提示 */
+function formatDetail(detail, status, fallback) {
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) {
+    return detail.map((item) => {
+      const key = item.loc && item.loc.length ? item.loc[item.loc.length - 1] : ''
+      const field = FIELD_LABELS[key] || key || '输入内容'
+      const type = item.type || ''
+      if (type.includes('too_short')) return `${field}至少需要 ${item.ctx && item.ctx.min_length} 位`
+      if (type.includes('too_long')) return `${field}最多 ${item.ctx && item.ctx.max_length} 位`
+      if (type.includes('missing')) return `请填写${field}`
+      return item.msg || '输入格式不正确'
+    }).join('；')
+  }
+  return detail ? String(detail) : `${fallback} (${status})`
+}
+
 export async function request(path, { method = 'GET', body } = {}) {
   const headers = { 'Content-Type': 'application/json' }
   const token = getToken()
@@ -30,7 +49,7 @@ export async function request(path, { method = 'GET', body } = {}) {
     throw new ApiError('登录已过期', 401)
   }
   const data = await resp.json().catch(() => ({}))
-  if (!resp.ok) throw new ApiError(data.detail || '请求失败 (' + resp.status + ')', resp.status)
+  if (!resp.ok) throw new ApiError(formatDetail(data.detail, resp.status, '请求失败'), resp.status)
   return data
 }
 
@@ -60,7 +79,7 @@ export async function streamChat(convId, payload, onEvent, signal) {
   })
   if (!resp.ok) {
     const data = await resp.json().catch(() => ({}))
-    throw new ApiError(data.detail || '对话请求失败 (' + resp.status + ')', resp.status)
+    throw new ApiError(formatDetail(data.detail, resp.status, '对话请求失败'), resp.status)
   }
   const reader = resp.body.getReader()
   const decoder = new TextDecoder('utf-8')
